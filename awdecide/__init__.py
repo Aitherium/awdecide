@@ -16,6 +16,7 @@ whether the probabilities carry information beyond the base rate.
 Stdlib only. Nothing here sends the state anywhere you did not name.
 """
 from .backends import (
+    AwzealDecideBackend,
     Backend,
     CallableBackend,
     Ladder,
@@ -31,8 +32,8 @@ from .loop import ChatBackend, Loop
 
 __version__ = "0.4.1"
 __all__ = [
-    "Backend", "CallableBackend", "Ladder", "LogprobBackend", "RulesBackend",
-    "default_ladder", "parse_question_spec", "Decision", "Question",
+    "AwzealDecideBackend", "Backend", "CallableBackend", "Ladder", "LogprobBackend",
+    "RulesBackend", "default_ladder", "parse_question_spec", "Decision", "Question",
     "from_probabilities", "normalize", "undecided", "Ledger", "DoorBackend",
     "decision_from_door", "door_request", "ChatBackend", "Loop", "__version__",
 ]

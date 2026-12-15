@@ -249,6 +249,67 @@ def library_rows(lib: Path) -> Tuple[List[Dict[str, Any]], Dict[str, str]]:
     return rows, missing
 
 
+# --------------------------------------------------------------- adk cards --
+
+
+def adk_card_rows(cards_dir: Optional[Path]) -> List[Dict[str, Any]]:
+    """Harvest answered `adk decide` / `awdesk` Decision Cards (`d-*.json`) into `choice.adk_card` rows.
+
+    Excludes credential/secret cards and open/expired cards so only real owner choices enter training.
+    """
+    if cards_dir is None or not Path(cards_dir).is_dir():
+        return []
+    rows: List[Dict[str, Any]] = []
+    for fp in sorted(Path(cards_dir).glob("d-*.json")):
+        try:
+            card = json.loads(fp.read_text(encoding="utf-8", errors="replace"))
+        except Exception:
+            continue
+        if not isinstance(card, dict):
+            continue
+        status = str(card.get("status") or "").strip().lower()
+        if status not in ("answered", "resolved", "decided"):
+            continue
+        kind = str(card.get("kind") or "decision").strip().lower()
+        if kind in ("credential", "secret", "auth"):
+            continue
+        opts = card.get("options")
+        if not isinstance(opts, list) or len(opts) < 2:
+            continue
+        raw_ans = card.get("answer")
+        ans = (
+            str(raw_ans.get("key") or raw_ans.get("choice") or raw_ans.get("value") or "").strip()
+            if isinstance(raw_ans, dict)
+            else str(raw_ans or "").strip()
+        )
+        if not ans:
+            continue
+        keys: List[str] = []
+        matched: Optional[str] = None
+        for o in opts:
+            if not isinstance(o, dict):
+                continue
+            k = str(o.get("key") or o.get("label") or "").strip()
+            lbl = str(o.get("label") or "").strip()
+            if not k:
+                continue
+            keys.append(k)
+            if ans == k or ans.lower() == k.lower() or (lbl and ans.lower() == lbl.lower()):
+                matched = k
+        if not matched or len(set(keys)) < 2:
+            continue
+        ctx_parts = [
+            str(card.get("subject") or "").strip(),
+            str(card.get("summary") or card.get("title") or "").strip(),
+        ]
+        ctx = " | ".join(p for p in ctx_parts if p).strip()
+        if not ctx:
+            continue
+        ts = float(card.get("answered_at") or card.get("updated_at") or card.get("created_at") or fp.stat().st_mtime)
+        rows.append(_row(ctx, "choice", "choice.adk_card", matched, keys, "adk.decisions", ts, outcome=matched))
+    return rows
+
+
 # --------------------------------------------------------------- darklink --
 
 
@@ -354,6 +415,8 @@ def main(argv: Optional[List[str]] = None) -> int:
     ap.add_argument("--cases", default=None, help="judge cases jsonl (default <ckpt>/neural-rung.cases.jsonl)")
     ap.add_argument("--svc-dir", default=None, help="door service tree (default: awdecide.door's)")
     ap.add_argument("--darklink-dir", default=os.environ.get("AITHER_DARKLINK_WORLD_DIR"))
+    ap.add_argument("--cards-dir", default=os.environ.get("AITHER_DECISIONS_DIR"),
+                    help="adk decide Decision Cards dir (d-*.json); env AITHER_DECISIONS_DIR")
     ap.add_argument("--out", required=True, help="rows.jsonl (outside any git work tree)")
     ap.add_argument("--test-frac", type=float, default=0.2)
     ap.add_argument("--val-frac", type=float, default=0.15)
@@ -382,6 +445,10 @@ def main(argv: Optional[List[str]] = None) -> int:
     raw += dl
     if not dl:
         notes["darklink"] = "0 nerve_label rows" + ("" if a.darklink_dir else " (no --darklink-dir)")
+    ac = adk_card_rows(Path(a.cards_dir) if a.cards_dir else None)
+    raw += ac
+    if not ac:
+        notes["adk_cards"] = "0 adk_card rows" + ("" if a.cards_dir else " (no --cards-dir)")
     rows = dedupe(raw)
     time_split(rows, a.test_frac, a.val_frac)
     if not rows:
