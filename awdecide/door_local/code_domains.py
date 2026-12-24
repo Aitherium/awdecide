@@ -79,9 +79,12 @@ _CKPT_DIR = Path(os.environ.get("AITHER_WM_CKPT_DIR", "/models/world-model"))
 #
 # `screen` is a BUILT-IN default (2026-11-19): the awscreen slice observes screen
 # states through this same engine, so a fresh install must learn it with no hand
-# edit to a host bind mount. This set is the repo's source of truth; the ckpt file
-# and the env var stay OVERRIDES and are unioned on top.
-_DEFAULT_DOMAINS = {"code", "sandbox", "screen"}
+# edit to a host bind mount. `awsh_system_seed` is a BUILT-IN default (2026-12-24):
+# awsh's turn-1 system_explorer seeds host/storage/Prospector boot observations
+# here so fresh installs achieve seeded_to_wm=True with no hand edit. This set is
+# the repo's source of truth; the ckpt file and the env var stay OVERRIDES and
+# are unioned on top.
+_DEFAULT_DOMAINS = {"code", "sandbox", "screen", "awsh_system_seed"}
 
 
 def _extra_domains() -> set:
@@ -237,8 +240,8 @@ class DomainEngines:
                     eng.save(_CKPT_DIR / f"domain-{domain}.pt")
                 except Exception as exc:
                     logger.warning("code_domains: autosave failed for %s: %s", domain, exc)
-        return {"buffered": True, "domain": domain, "observed": count,
-                "mode": eng.mode, "journaled": journaled}
+        return {"ok": True, "buffered": True, "domain": domain, "observed": count,
+                "transitions_buffered": count, "mode": eng.mode, "journaled": journaled}
 
     def surprise_batch(self, domain: str,
                        items: List[Dict[str, Any]]) -> Dict[str, Optional[float]]:
@@ -271,7 +274,35 @@ class DomainEngines:
             self._surprise_ema[domain] = s if prev is None else 0.95 * prev + 0.05 * s
             return self._surprise_ema[domain]
 
+    def _warm_persisted_domains(self) -> None:
+        """Ensure persisted on-disk journals for allowed domains are loaded so
+        /domain/status reflects durable counts immediately after a restart."""
+        if not _MLP_OK or not _CKPT_DIR.is_dir():
+            return
+        try:
+            paths = sorted(_CKPT_DIR.glob("domain-*.transitions.jsonl"))
+        except OSError:
+            return
+        prefix = "domain-"
+        suffix = ".transitions.jsonl"
+        for p in paths:
+            name = p.name
+            if not (name.startswith(prefix) and name.endswith(suffix)):
+                continue
+            dom = name[len(prefix):-len(suffix)]
+            if not dom:
+                continue
+            with self._lock:
+                already = dom in self._engines
+            if already:
+                continue
+            try:
+                self._engine(dom)
+            except (ValueError, RuntimeError):
+                continue
+
     def status(self) -> Dict[str, Any]:
+        self._warm_persisted_domains()
         with self._lock:
             return {
                 "ok": _MLP_OK,
@@ -279,7 +310,9 @@ class DomainEngines:
                 # Reported per-domain as journaled=False on any append failure.
                 "persistent_tabular": True,
                 "domains": {
-                    d: {"observed": self._observed.get(d, 0), "mode": e.mode,
+                    d: {"observed": self._observed.get(d, 0),
+                        "transitions_buffered": self._observed.get(d, 0),
+                        "mode": e.mode,
                         "surprise_ema": self._surprise_ema.get(d),
                         "journaled": not self._journal_err_logged.get(d, False)}
                     for d, e in self._engines.items()
